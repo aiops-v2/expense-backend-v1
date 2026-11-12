@@ -1,10 +1,11 @@
 'use strict';
 
 const express = require('express');
-const { query, withTransaction } = require('../db');
+const { timedQuery, withTransaction } = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { conflict } = require('../middleware/errors');
 const { todayIso, currentMonth, shiftMonth } = require('../lib/validation');
+const { recordExpensesCreated } = require('../metrics/business');
 
 const router = express.Router();
 const MAX_EXISTING_EXPENSES = 20;
@@ -81,13 +82,18 @@ function buildSample(categoryIds) {
 
 router.post('/api/sample-data', requireAuth, async (req, res) => {
   const userId = req.user.id;
-  const defaults = await query('SELECT id, name FROM categories WHERE user_id IS NULL');
+  const defaults = await timedQuery({ operation: 'select', table: 'categories' }, 'SELECT id, name FROM categories WHERE user_id IS NULL');
   const categoryIds = Object.fromEntries(defaults.map((c) => [c.name, c.id]));
 
   const result = await withTransaction(async (conn) => {
     // Lock the user row so two quick clicks can't both insert.
-    await conn.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [userId]);
-    const [[{ n }]] = await conn.query('SELECT COUNT(*) AS n FROM expenses WHERE user_id = ?', [userId]);
+    await timedQuery({ operation: 'select', table: 'users' }, 'SELECT id FROM users WHERE id = ? FOR UPDATE', [userId], conn);
+    const [{ n }] = await timedQuery(
+      { operation: 'select', table: 'expenses' },
+      'SELECT COUNT(*) AS n FROM expenses WHERE user_id = ?',
+      [userId],
+      conn,
+    );
     if (n > MAX_EXISTING_EXPENSES) {
       throw conflict(
         `Sample data can only be loaded into an account with ${MAX_EXISTING_EXPENSES} expenses or fewer. You have ${n}.`,
@@ -96,19 +102,30 @@ router.post('/api/sample-data', requireAuth, async (req, res) => {
     }
 
     const rows = buildSample(categoryIds).map((r) => [userId, ...r]);
-    await conn.query('INSERT INTO expenses (user_id, category_id, amount, description, expense_date) VALUES ?', [rows]);
+    await timedQuery(
+      { operation: 'insert', table: 'expenses' },
+      'INSERT INTO expenses (user_id, category_id, amount, description, expense_date) VALUES ?',
+      [rows],
+      conn,
+    );
 
     const budgetRows = [];
     for (let i = 0; i < 3; i += 1) {
       const month = `${shiftMonth(currentMonth(), -i)}-01`;
       for (const [name, amount] of Object.entries(BUDGETS)) budgetRows.push([userId, categoryIds[name], month, amount]);
     }
-    await conn.query(
+    await timedQuery(
+      { operation: 'insert', table: 'budgets' },
       'INSERT INTO budgets (user_id, category_id, month, amount) VALUES ? ON DUPLICATE KEY UPDATE amount = amount',
       [budgetRows],
+      conn,
     );
-    return { expensesAdded: rows.length, budgetsSet: budgetRows.length };
+    return { expensesAdded: rows.length, budgetsSet: budgetRows.length, amounts: rows.map((r) => r[2]) };
   });
+
+  // Only after the transaction committed: sample data moves the business counters.
+  recordExpensesCreated(result.amounts);
+  delete result.amounts;
 
   res.status(201).json(result);
 });

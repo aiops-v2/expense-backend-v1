@@ -1,7 +1,8 @@
 'use strict';
 
 const express = require('express');
-const { query } = require('../db');
+const { timedQuery } = require('../db');
+const { recordExpensesCreated } = require('../metrics/business');
 const { requireAuth } = require('../middleware/auth');
 const { validate, notFound, badRequest } = require('../middleware/errors');
 const { z, isoDate, amount, id, monthParam, monthRange, shiftMonth } = require('../lib/validation');
@@ -80,7 +81,7 @@ const listSchema = z.object({
 
 // A category is usable if it's a system default or the caller's own.
 async function assertCategoryUsable(userId, categoryId) {
-  const rows = await query('SELECT id FROM categories WHERE id = ? AND (user_id IS NULL OR user_id = ?)', [
+  const rows = await timedQuery({ operation: 'select', table: 'categories' }, 'SELECT id FROM categories WHERE id = ? AND (user_id IS NULL OR user_id = ?)', [
     categoryId,
     userId,
   ]);
@@ -88,8 +89,7 @@ async function assertCategoryUsable(userId, categoryId) {
 }
 
 async function loadExpense(userId, expenseId) {
-  const rows = await query(
-    `SELECT ${EXPENSE_COLUMNS}
+  const rows = await timedQuery({ operation: 'select', table: 'expenses' }, `SELECT ${EXPENSE_COLUMNS}
        FROM expenses e JOIN categories c ON c.id = e.category_id
       WHERE e.id = ? AND e.user_id = ?`,
     [expenseId, userId],
@@ -137,15 +137,14 @@ router.get('/api/expenses', requireAuth, async (req, res) => {
   const orderSql = f.sort === 'amount' ? `e.amount ${dir}, e.id ${dir}` : `e.expense_date ${dir}, e.id ${dir}`;
 
   const [items, totals] = await Promise.all([
-    query(
-      `SELECT ${EXPENSE_COLUMNS}
+    timedQuery({ operation: 'select', table: 'expenses' }, `SELECT ${EXPENSE_COLUMNS}
          FROM expenses e JOIN categories c ON c.id = e.category_id
         WHERE ${whereSql}
         ORDER BY ${orderSql}
         LIMIT ? OFFSET ?`,
       [...params, f.limit, (f.page - 1) * f.limit],
     ),
-    query(`SELECT COUNT(*) AS total, COALESCE(SUM(e.amount), 0) AS sum FROM expenses e WHERE ${whereSql}`, params),
+    timedQuery({ operation: 'select', table: 'expenses' }, `SELECT COUNT(*) AS total, COALESCE(SUM(e.amount), 0) AS sum FROM expenses e WHERE ${whereSql}`, params),
   ]);
 
   res.json({
@@ -166,8 +165,7 @@ router.get('/api/expenses/summary', requireAuth, async (req, res) => {
   const userId = req.user.id;
 
   const [totals, byCategory, budgetRows, recent] = await Promise.all([
-    query(
-      `SELECT
+    timedQuery({ operation: 'select', table: 'expenses' }, `SELECT
          COALESCE(SUM(CASE WHEN expense_date >= ? AND expense_date < ? THEN amount END), 0) AS current_total,
          COUNT(CASE WHEN expense_date >= ? AND expense_date < ? THEN 1 END)                  AS current_count,
          COALESCE(SUM(CASE WHEN expense_date >= ? AND expense_date < ? THEN amount END), 0) AS previous_total
@@ -175,16 +173,14 @@ router.get('/api/expenses/summary', requireAuth, async (req, res) => {
        WHERE user_id = ? AND expense_date >= ? AND expense_date < ?`,
       [cur.start, cur.end, cur.start, cur.end, prev.start, prev.end, userId, prev.start, cur.end],
     ),
-    query(
-      `SELECT c.id, c.name, c.icon, c.color, SUM(e.amount) AS total, COUNT(*) AS count
+    timedQuery({ operation: 'select', table: 'expenses' }, `SELECT c.id, c.name, c.icon, c.color, SUM(e.amount) AS total, COUNT(*) AS count
          FROM expenses e JOIN categories c ON c.id = e.category_id
         WHERE e.user_id = ? AND e.expense_date >= ? AND e.expense_date < ?
         GROUP BY c.id, c.name, c.icon, c.color
         ORDER BY total DESC`,
       [userId, cur.start, cur.end],
     ),
-    query(
-      `SELECT b.category_id, b.amount AS limit_amount, c.name, c.icon, c.color,
+    timedQuery({ operation: 'select', table: 'budgets' }, `SELECT b.category_id, b.amount AS limit_amount, c.name, c.icon, c.color,
               COALESCE((SELECT SUM(e.amount) FROM expenses e
                          WHERE e.user_id = b.user_id AND e.category_id = b.category_id
                            AND e.expense_date >= ? AND e.expense_date < ?), 0) AS spent
@@ -192,8 +188,7 @@ router.get('/api/expenses/summary', requireAuth, async (req, res) => {
         WHERE b.user_id = ? AND b.month = ?`,
       [cur.start, cur.end, userId, cur.start],
     ),
-    query(
-      `SELECT ${EXPENSE_COLUMNS}
+    timedQuery({ operation: 'select', table: 'expenses' }, `SELECT ${EXPENSE_COLUMNS}
          FROM expenses e JOIN categories c ON c.id = e.category_id
         WHERE e.user_id = ?
         ORDER BY e.expense_date DESC, e.id DESC
@@ -247,10 +242,10 @@ router.get('/api/expenses/summary', requireAuth, async (req, res) => {
 router.post('/api/expenses', requireAuth, async (req, res) => {
   const input = validate(expenseSchema, req.body ?? {});
   await assertCategoryUsable(req.user.id, input.categoryId);
-  const result = await query(
-    'INSERT INTO expenses (user_id, category_id, amount, description, expense_date) VALUES (?, ?, ?, ?, ?)',
+  const result = await timedQuery({ operation: 'insert', table: 'expenses' }, 'INSERT INTO expenses (user_id, category_id, amount, description, expense_date) VALUES (?, ?, ?, ?, ?)',
     [req.user.id, input.categoryId, input.amount, input.description, input.expenseDate],
   );
+  recordExpensesCreated([input.amount]);
   res.status(201).json({ expense: await loadExpense(req.user.id, result.insertId) });
 });
 
@@ -259,8 +254,7 @@ router.put('/api/expenses/:id', requireAuth, async (req, res) => {
   const input = validate(expenseSchema, req.body ?? {});
   await loadExpense(req.user.id, expenseId); // 404 unless it's the caller's
   await assertCategoryUsable(req.user.id, input.categoryId);
-  await query(
-    'UPDATE expenses SET category_id = ?, amount = ?, description = ?, expense_date = ? WHERE id = ? AND user_id = ?',
+  await timedQuery({ operation: 'update', table: 'expenses' }, 'UPDATE expenses SET category_id = ?, amount = ?, description = ?, expense_date = ? WHERE id = ? AND user_id = ?',
     [input.categoryId, input.amount, input.description, input.expenseDate, expenseId, req.user.id],
   );
   res.json({ expense: await loadExpense(req.user.id, expenseId) });
@@ -268,7 +262,7 @@ router.put('/api/expenses/:id', requireAuth, async (req, res) => {
 
 router.delete('/api/expenses/:id', requireAuth, async (req, res) => {
   const { id: expenseId } = validate(z.object({ id: id('Expense id') }), req.params);
-  const result = await query('DELETE FROM expenses WHERE id = ? AND user_id = ?', [expenseId, req.user.id]);
+  const result = await timedQuery({ operation: 'delete', table: 'expenses' }, 'DELETE FROM expenses WHERE id = ? AND user_id = ?', [expenseId, req.user.id]);
   if (result.affectedRows === 0) throw notFound('Expense not found');
   res.status(204).end();
 });

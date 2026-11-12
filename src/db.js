@@ -2,6 +2,8 @@
 
 const mysql = require('mysql2/promise');
 const config = require('./config');
+const faults = require('./lib/faults');
+const { instrumentQuery, registerPoolGauges } = require('./metrics/db');
 
 // One pool for the whole process. Its size comes from DB_POOL_SIZE so the
 // connection-pool saturation lessons can change it without a code change.
@@ -28,11 +30,32 @@ pool.pool.on('connection', (conn) => {
   conn.query("SET time_zone = '+00:00'");
 });
 
-// Every query in the app goes through this helper, so there is one obvious
-// place to add DB timing later.
-async function query(sql, params = []) {
-  const [rows] = await pool.query(sql, params);
-  return rows;
+registerPoolGauges(pool);
+
+// Every query in the app goes through this wrapper. The caller names the
+// operation (select/insert/update/delete/other) and the main table explicitly;
+// the SQL text is never parsed for labels. `executor` is the pool by default,
+// or a transaction connection.
+//   const rows = await timedQuery({ operation: 'select', table: 'expenses' }, sql, params);
+async function timedQuery(labels, sql, params = [], executor = pool) {
+  return instrumentQuery(labels, async () => {
+    await applyDbFaults();
+    const [rows] = await executor.query(sql, params);
+    return rows;
+  });
+}
+
+// Failure injection (debug API only): DB latency and errors happen inside the
+// timed span, so they show up in the DB metrics.
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function applyDbFaults() {
+  const { latencyMs, errorRate } = faults.flags.db;
+  if (latencyMs > 0) await sleep(latencyMs);
+  if (errorRate > 0 && Math.random() < errorRate) {
+    const err = new Error('Injected database failure (debug API)');
+    err.code = 'INJECTED_DB_FAILURE';
+    throw err;
+  }
 }
 
 // Runs fn(conn) inside a transaction on a dedicated connection.
@@ -51,4 +74,4 @@ async function withTransaction(fn) {
   }
 }
 
-module.exports = { pool, query, withTransaction };
+module.exports = { pool, timedQuery, withTransaction };

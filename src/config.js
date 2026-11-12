@@ -51,6 +51,14 @@ const config = {
   cookieSecure: boolean('COOKIE_SECURE', true),
   enableDebugApi: boolean('ENABLE_DEBUG_API', false),
   debugToken: optional('DEBUG_TOKEN', ''),
+  metrics: {
+    // Separate metrics server. 9101 is the backend metrics port for the course.
+    port: integer('METRICS_PORT', 9101, { min: 1, max: 65535 }),
+    // DANGEROUS, cardinality lesson only: label HTTP metrics with the raw path.
+    debugRawPath: boolean('METRICS_DEBUG_RAW_PATH', false),
+  },
+  // Git ref the deployment was built from, shown in expense_backend_build_info.
+  appRef: optional('APP_REF', 'unknown'),
 };
 
 if (config.jwtSecret && config.jwtSecret.length < 32) {
@@ -58,6 +66,10 @@ if (config.jwtSecret && config.jwtSecret.length < 32) {
 }
 if (config.enableDebugApi && config.debugToken.length < 8) {
   errors.push('DEBUG_TOKEN (at least 8 characters) is required when ENABLE_DEBUG_API=true');
+}
+
+if (config.metrics.port === config.port) {
+  errors.push(`METRICS_PORT must differ from PORT (both are ${config.port})`);
 }
 
 if (errors.length > 0) {

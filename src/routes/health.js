@@ -1,7 +1,7 @@
 'use strict';
 
 const express = require('express');
-const { pool } = require('../db');
+const { timedQuery } = require('../db');
 
 const router = express.Router();
 const READY_TIMEOUT_MS = 1000;
@@ -19,7 +19,7 @@ router.get('/api/health/ready', async (req, res) => {
     timer = setTimeout(() => reject(new Error(`database did not answer within ${READY_TIMEOUT_MS}ms`)), READY_TIMEOUT_MS);
   });
   try {
-    await Promise.race([pool.query('SELECT 1'), timeout]);
+    await Promise.race([timedQuery({ operation: 'select', table: 'other' }, 'SELECT 1'), timeout]);
     res.json({ status: 'ok', checks: { database: 'ok' } });
   } catch (err) {
     res.status(503).json({ status: 'unavailable', checks: { database: err.message } });

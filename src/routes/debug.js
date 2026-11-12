@@ -4,21 +4,18 @@
 // app.js mounts this router and middleware only when ENABLE_DEBUG_API=true;
 // otherwise /api/debug/* does not exist (404) and no fault injection runs.
 //
-// Flags live in memory, per process, and change at runtime with no restart.
+// Flags live in memory (src/lib/faults.js), per process, and change at runtime
+// with no restart.
 
 const crypto = require('node:crypto');
 const express = require('express');
 const config = require('../config');
+const faults = require('../lib/faults');
 const { AppError, validate, unauthenticated } = require('../middleware/errors');
 const { z } = require('../lib/validation');
 
 const DEBUG_PREFIX = '/api/debug';
-
-// route template ('/api/expenses/:id') or '*' (all routes) -> value
-const flags = {
-  latency: new Map(), // ms
-  errors: new Map(), // rate 0..1
-};
+const { flags } = faults;
 
 // '/api/expenses/:id' -> /^\/api\/expenses\/[^/]+\/?$/
 function templateToRegex(template) {
@@ -42,15 +39,38 @@ function lookup(map, path) {
   return map.get('*');
 }
 
+// Every route template the app serves, with its methods, read once from the
+// Express router stack. Used to label an injected failure with the route the
+// request was for, since it is answered before routing happens.
+let routeTable = null;
+function collectRoutes(router, out = []) {
+  for (const layer of router?.stack ?? []) {
+    if (layer.route && typeof layer.route.path === 'string') {
+      out.push({ path: layer.route.path, methods: layer.route.methods || {} });
+    } else if (layer.handle && Array.isArray(layer.handle.stack)) {
+      collectRoutes(layer.handle, out);
+    }
+  }
+  return out;
+}
+function templateFor(req) {
+  if (!routeTable) routeTable = collectRoutes(req.app.router);
+  const method = req.method.toLowerCase();
+  const hit = routeTable.find((r) => (r.methods[method] || r.methods._all) && matches(r.path, req.path));
+  return hit ? hit.path : 'unmatched';
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Runs before every route. Debug endpoints themselves are never affected.
+// Runs before every route (after the metrics middleware, so injected latency
+// is inside the measured time). Debug endpoints themselves are never affected.
 async function faultInjection(req, res, next) {
   if (req.path.startsWith(DEBUG_PREFIX)) return next();
   const delay = lookup(flags.latency, req.path);
   if (delay) await sleep(delay);
   const rate = lookup(flags.errors, req.path);
   if (rate && Math.random() < rate) {
+    req.metricsRoute = templateFor(req);
     return next(new AppError(500, 'injected_failure', 'Injected failure (debug API)'));
   }
   return next();
@@ -70,13 +90,6 @@ const routeField = z
   .regex(/^\/api\/[A-Za-z0-9/:_-]*$/, 'route must be a route template such as /api/expenses/:id')
   .optional();
 
-function state() {
-  return {
-    latency: Object.fromEntries(flags.latency),
-    errors: Object.fromEntries(flags.errors),
-  };
-}
-
 const router = express.Router();
 
 router.post('/api/debug/latency', requireDebugToken, (req, res) => {
@@ -90,7 +103,7 @@ router.post('/api/debug/latency', requireDebugToken, (req, res) => {
   const key = input.route ?? '*';
   if (input.ms === 0) flags.latency.delete(key);
   else flags.latency.set(key, input.ms);
-  res.json(state());
+  res.json(faults.state());
 });
 
 router.post('/api/debug/errors', requireDebugToken, (req, res) => {
@@ -104,17 +117,30 @@ router.post('/api/debug/errors', requireDebugToken, (req, res) => {
   const key = input.route ?? '*';
   if (input.rate === 0) flags.errors.delete(key);
   else flags.errors.set(key, input.rate);
-  res.json(state());
+  res.json(faults.state());
+});
+
+// Database faults: every query gets the latency, and fails with probability rate.
+router.post('/api/debug/db', requireDebugToken, (req, res) => {
+  const input = validate(
+    z.object({
+      ms: z.coerce.number().int('ms must be a whole number').min(0, 'ms must be 0 or more').max(60000, 'ms must be at most 60000').default(0),
+      rate: z.coerce.number().min(0, 'rate must be between 0 and 1').max(1, 'rate must be between 0 and 1').default(0),
+    }),
+    req.body ?? {},
+  );
+  flags.db.latencyMs = input.ms;
+  flags.db.errorRate = input.rate;
+  res.json(faults.state());
 });
 
 router.post('/api/debug/reset', requireDebugToken, (req, res) => {
-  flags.latency.clear();
-  flags.errors.clear();
-  res.json(state());
+  faults.reset();
+  res.json(faults.state());
 });
 
 router.get('/api/debug/state', requireDebugToken, (req, res) => {
-  res.json(state());
+  res.json(faults.state());
 });
 
 module.exports = { router, faultInjection };

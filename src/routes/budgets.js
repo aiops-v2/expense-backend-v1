@@ -1,7 +1,7 @@
 'use strict';
 
 const express = require('express');
-const { query } = require('../db');
+const { timedQuery } = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { validate, notFound } = require('../middleware/errors');
 const { z, id, amount, monthParam, monthRange } = require('../lib/validation');
@@ -13,8 +13,7 @@ const router = express.Router();
 router.get('/api/budgets', requireAuth, async (req, res) => {
   const { month } = validate(z.object({ month: monthParam }), req.query);
   const range = monthRange(month);
-  const rows = await query(
-    `SELECT c.id, c.name, c.icon, c.color, c.is_default, b.amount AS limit_amount,
+  const rows = await timedQuery({ operation: 'select', table: 'budgets' }, `SELECT c.id, c.name, c.icon, c.color, c.is_default, b.amount AS limit_amount,
             COALESCE(s.spent, 0) AS spent
        FROM categories c
        LEFT JOIN budgets b
@@ -63,15 +62,14 @@ router.put('/api/budgets/:categoryId', requireAuth, async (req, res) => {
   const { month } = validate(z.object({ month: monthParam }), req.query);
   const input = validate(z.object({ amount: amount('Budget') }), req.body ?? {});
 
-  const cats = await query('SELECT id FROM categories WHERE id = ? AND (user_id IS NULL OR user_id = ?)', [
+  const cats = await timedQuery({ operation: 'select', table: 'categories' }, 'SELECT id FROM categories WHERE id = ? AND (user_id IS NULL OR user_id = ?)', [
     categoryId,
     req.user.id,
   ]);
   if (cats.length === 0) throw notFound('Category not found');
 
   const range = monthRange(month);
-  await query(
-    `INSERT INTO budgets (user_id, category_id, month, amount) VALUES (?, ?, ?, ?)
+  await timedQuery({ operation: 'insert', table: 'budgets' }, `INSERT INTO budgets (user_id, category_id, month, amount) VALUES (?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE amount = VALUES(amount)`,
     [req.user.id, categoryId, range.start, input.amount],
   );

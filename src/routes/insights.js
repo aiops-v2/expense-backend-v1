@@ -1,7 +1,7 @@
 'use strict';
 
 const express = require('express');
-const { query } = require('../db');
+const { timedQuery } = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { validate } = require('../middleware/errors');
 const { z, monthParam, monthRange, shiftMonth, currentMonth, todayIso } = require('../lib/validation');
@@ -25,8 +25,7 @@ router.get('/api/insights/trend', requireAuth, async (req, res) => {
     req.query,
   );
   const first = shiftMonth(month, -(months - 1));
-  const rows = await query(
-    `SELECT DATE_FORMAT(expense_date, '%Y-%m') AS month, SUM(amount) AS total, COUNT(*) AS count
+  const rows = await timedQuery({ operation: 'select', table: 'expenses' }, `SELECT DATE_FORMAT(expense_date, '%Y-%m') AS month, SUM(amount) AS total, COUNT(*) AS count
        FROM expenses
       WHERE user_id = ? AND expense_date >= ? AND expense_date < ?
       GROUP BY DATE_FORMAT(expense_date, '%Y-%m')`,
@@ -51,15 +50,13 @@ router.get('/api/insights/month', requireAuth, async (req, res) => {
   const userId = req.user.id;
 
   const [daily, categories, top] = await Promise.all([
-    query(
-      `SELECT expense_date AS date, SUM(amount) AS total
+    timedQuery({ operation: 'select', table: 'expenses' }, `SELECT expense_date AS date, SUM(amount) AS total
          FROM expenses
         WHERE user_id = ? AND expense_date >= ? AND expense_date < ?
         GROUP BY expense_date`,
       [userId, prev.start, cur.end],
     ),
-    query(
-      `SELECT c.id, c.name, c.icon, c.color,
+    timedQuery({ operation: 'select', table: 'expenses' }, `SELECT c.id, c.name, c.icon, c.color,
               COALESCE(SUM(CASE WHEN e.expense_date >= ? THEN e.amount END), 0) AS current_total,
               COALESCE(SUM(CASE WHEN e.expense_date <  ? THEN e.amount END), 0) AS previous_total
          FROM expenses e JOIN categories c ON c.id = e.category_id
@@ -68,8 +65,7 @@ router.get('/api/insights/month', requireAuth, async (req, res) => {
         ORDER BY current_total DESC, previous_total DESC`,
       [cur.start, cur.start, userId, prev.start, cur.end],
     ),
-    query(
-      `SELECT e.id, e.amount, e.description, e.expense_date,
+    timedQuery({ operation: 'select', table: 'expenses' }, `SELECT e.id, e.amount, e.description, e.expense_date,
               c.id AS category_id, c.name AS category_name, c.icon AS category_icon, c.color AS category_color
          FROM expenses e JOIN categories c ON c.id = e.category_id
         WHERE e.user_id = ? AND e.expense_date >= ? AND e.expense_date < ?
