@@ -3,7 +3,7 @@
 const express = require('express');
 const { timedQuery } = require('../db');
 const { requireAuth } = require('../middleware/auth');
-const { validate, notFound, conflict, badRequest } = require('../middleware/errors');
+const { validate, notFound, conflict, forbidden } = require('../middleware/errors');
 const { z, id, monthParam, monthRange, ICON_NAME, HEX_COLOR } = require('../lib/validation');
 
 const router = express.Router();
@@ -86,7 +86,8 @@ router.put('/api/categories/:id', requireAuth, async (req, res) => {
     req.user.id,
   ]);
   if (existing.length === 0) throw notFound('Category not found');
-  if (existing[0].user_id === null) throw badRequest('Default categories cannot be changed', 'default_category');
+  // The request is valid and the category exists, but nobody may edit a default: 403.
+  if (existing[0].user_id === null) throw forbidden('Default categories cannot be changed', 'default_category');
 
   await assertNameFree(req.user.id, input.name, categoryId);
   try {

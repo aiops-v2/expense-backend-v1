@@ -73,9 +73,26 @@ Every router declares **full parameterised paths** and is mounted at the root, s
 `req.baseUrl + req.route.path` is the complete template (`/api/expenses/:id`),
 used as the metrics `route` label.
 
-Errors are always `{ "error": { "code", "message" } }`: 400 validation,
-401 unauthenticated, 404 not found (including other users' records), 409
-conflict, 500 unexpected.
+Errors are always `{ "error": { "code", "message" } }`:
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `validation_error`, `bad_request`, `invalid_category` | bad input or malformed JSON |
+| 401 | `unauthenticated` | no or expired session cookie, wrong email/password |
+| 401 | `session_ended` | cookie is valid but its user no longer exists; the cookie is cleared |
+| 403 | `default_category` | signed in, but the action is not allowed (editing a default category) |
+| 404 | `not_found` | no such route, or no such record **for this user** (other users' records are 404 too) |
+| 405 | `method_not_allowed` | the route exists, not with this method; `Allow` header lists the methods |
+| 409 | `email_taken`, `duplicate_category`, `sample_data_refused` | conflicts with existing data |
+| 413 | `bad_request` | body over 100 kb |
+| 500 | `internal_error` | anything unexpected, including MySQL being down |
+
+In metrics, a 404 for an unknown path is labelled `route="unmatched"`; a 405 is
+labelled with the route template it hit (e.g. `route="/api/auth/signup"`).
+
+The metrics port (9101) answers `GET`/`HEAD /metrics` only: another method on
+`/metrics` is 405, any other path 404. Scrapes are not counted in
+`http_requests_total`; that metric covers the app port only.
 
 Auth: JWT in the `expense_token` cookie (httpOnly, Secure, SameSite=Lax).
 `trust proxy` is set to 1 because the app runs behind ALB → nginx.

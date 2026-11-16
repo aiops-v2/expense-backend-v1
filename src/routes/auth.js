@@ -4,7 +4,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { timedQuery } = require('../db');
 const { requireAuth, setAuthCookie, clearAuthCookie } = require('../middleware/auth');
-const { validate, conflict, unauthenticated, notFound } = require('../middleware/errors');
+const { validate, conflict, unauthenticated, sessionEnded } = require('../middleware/errors');
 const { z } = require('../lib/validation');
 const { recordLogin, recordRegistration } = require('../metrics/business');
 
@@ -54,7 +54,9 @@ async function loadUser(id) {
   const rows = await timedQuery({ operation: 'select', table: 'users' }, 'SELECT id, email, display_name, created_at, last_login_at FROM users WHERE id = ?',
     [id],
   );
-  if (rows.length === 0) throw notFound('User not found');
+  // Only ever called with the session's own user id: if that row is gone, the
+  // session is what's broken (401 + cookie cleared), not a missing resource.
+  if (rows.length === 0) throw sessionEnded();
   return toUser(rows[0]);
 }
 

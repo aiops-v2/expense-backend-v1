@@ -13,51 +13,16 @@ const config = require('../config');
 const faults = require('../lib/faults');
 const { AppError, validate, unauthenticated } = require('../middleware/errors');
 const { z } = require('../lib/validation');
+const { matches, templateFor } = require('../lib/routes');
 
 const DEBUG_PREFIX = '/api/debug';
 const { flags } = faults;
-
-// '/api/expenses/:id' -> /^\/api\/expenses\/[^/]+\/?$/
-function templateToRegex(template) {
-  const escaped = template
-    .split('/')
-    .map((part) => (part.startsWith(':') ? '[^/]+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
-    .join('/');
-  return new RegExp(`^${escaped}/?$`);
-}
-const regexCache = new Map();
-function matches(template, path) {
-  if (template === '*') return true;
-  if (!regexCache.has(template)) regexCache.set(template, templateToRegex(template));
-  return regexCache.get(template).test(path);
-}
 
 function lookup(map, path) {
   for (const [template, value] of map) {
     if (template !== '*' && matches(template, path)) return value;
   }
   return map.get('*');
-}
-
-// Every route template the app serves, with its methods, read once from the
-// Express router stack. Used to label an injected failure with the route the
-// request was for, since it is answered before routing happens.
-let routeTable = null;
-function collectRoutes(router, out = []) {
-  for (const layer of router?.stack ?? []) {
-    if (layer.route && typeof layer.route.path === 'string') {
-      out.push({ path: layer.route.path, methods: layer.route.methods || {} });
-    } else if (layer.handle && Array.isArray(layer.handle.stack)) {
-      collectRoutes(layer.handle, out);
-    }
-  }
-  return out;
-}
-function templateFor(req) {
-  if (!routeTable) routeTable = collectRoutes(req.app.router);
-  const method = req.method.toLowerCase();
-  const hit = routeTable.find((r) => (r.methods[method] || r.methods._all) && matches(r.path, req.path));
-  return hit ? hit.path : 'unmatched';
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -70,7 +35,9 @@ async function faultInjection(req, res, next) {
   if (delay) await sleep(delay);
   const rate = lookup(flags.errors, req.path);
   if (rate && Math.random() < rate) {
-    req.metricsRoute = templateFor(req);
+    // Injected failures are answered before routing; label them with the
+    // route the request was for.
+    req.metricsRoute = templateFor(req) ?? 'unmatched';
     return next(new AppError(500, 'injected_failure', 'Injected failure (debug API)'));
   }
   return next();
