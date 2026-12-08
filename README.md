@@ -206,3 +206,15 @@ curl -XPOST -H "$H" localhost:8080/api/debug/reset
 Graceful shutdown: on SIGTERM or SIGINT the server stops accepting connections,
 waits up to 10s for in-flight requests, closes the metrics server and the pool,
 and exits 0.
+
+## Docker
+
+```bash
+docker build -t <dockerhub-user>/expense-backend:session-01 --build-arg APP_REF=session-01 .
+docker push <dockerhub-user>/expense-backend:session-01
+```
+
+`node:24-alpine`, runs as user `node`, ports **8080** (API) and **9101** (metrics). Configuration is the
+environment variables above, set on the pod (`DB_PASSWORD` and `JWT_SECRET` from a Secret); nothing secret is in
+the image. In EKS: `DB_HOST` = the MySQL Service name. Keep `COOKIE_SECURE=true` behind the HTTPS ALB; set it to
+`false` only when testing over plain http (`kubectl port-forward`). Probes: `/api/health/live`, `/api/health/ready`.
